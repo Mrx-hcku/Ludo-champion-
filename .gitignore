@@ -1,0 +1,9 @@
+.dart_tool/
+build/
+android/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+*.jks
+key.properties
