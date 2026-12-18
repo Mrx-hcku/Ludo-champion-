@@ -37,7 +37,7 @@ jobs:
       - run: flutter pub get
 
       - name: Build release APK
-        run: flutter build apk --release --split-per-abi
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: Print signing SHA-1 (must match Google Console)
         run: keytool -list -v -keystore android/app/ludo.jks -alias "${{ secrets.KEY_ALIAS }}" -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | grep -E "SHA1|SHA-1" || true
