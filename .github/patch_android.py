@@ -16,9 +16,9 @@ if os.path.exists(kts):
     g = open(kts, encoding='utf-8').read()
     block = '''    signingConfigs {
         create("ludo") {
-            val props = java.util.Properties()
+            val props = Properties()
             val f = rootProject.file("key.properties")
-            if (f.exists()) props.load(java.io.FileInputStream(f))
+            if (f.exists()) props.load(FileInputStream(f))
             keyAlias = props["keyAlias"] as String?
             keyPassword = props["keyPassword"] as String?
             storeFile = (props["storeFile"] as String?)?.let { file(it) }
@@ -28,6 +28,8 @@ if os.path.exists(kts):
 
 '''
     g = g.replace('    buildTypes {', block + '    buildTypes {', 1)
+    if 'import java.util.Properties' not in g:
+        g = 'import java.io.FileInputStream\nimport java.util.Properties\n\n' + g
     g = g.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("ludo")')
     open(kts, 'w', encoding='utf-8').write(g)
 elif os.path.exists(groovy):
