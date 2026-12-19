@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'auth_service.dart';
 import 'home_screen.dart';
+import 'offline_setup.dart';
 import 'theme.dart';
 
 class LudoLogo extends StatelessWidget {
@@ -50,7 +51,7 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Login nahi hua: ${e.toString().replaceFirst('Exception: ', '')}')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Login nahi hua: ${friendlyError(e)}')));
       }
     }
     if (mounted) setState(() => _busy = false);
@@ -83,12 +84,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Text(_busy ? 'Ruko...' : 'Google se login karo', style: const TextStyle(fontSize: 16)),
                   ),
                 ),
-                if (_busy)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 14),
-                    child: Text('Server jaag raha hai, pehli baar 30-60 sec lag sakte hain',
-                        textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, fontSize: 12)),
-                  ),
+                const SizedBox(height: 10),
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const OfflineSetupScreen())),
+                  child: const Text('Bina login ke offline khelo'),
+                ),
               ],
             ),
           ),

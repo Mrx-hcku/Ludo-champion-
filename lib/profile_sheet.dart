@@ -28,7 +28,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
       await f();
       if (mounted) _snack(okMsg);
     } catch (e) {
-      if (mounted) _snack(e.toString().replaceFirst('Exception: ', ''));
+      if (mounted) _snack(friendlyError(e));
     }
     if (mounted) setState(() => _busy = false);
   }

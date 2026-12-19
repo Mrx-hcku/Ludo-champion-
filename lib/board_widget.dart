@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'board_geometry.dart';
 import 'game_models.dart';
+import 'pawn.dart';
 import 'theme.dart';
 
 // ---------------------------------------------------------------- static board
@@ -141,18 +142,17 @@ class StaticBoardPainter extends CustomPainter {
 
 class _Pose {
   final Offset pos;
-  final double lift;
-  final double scale;
-  const _Pose(this.pos, [this.lift = 0, this.scale = 1]);
+  final double lift, scale, sx, sy;
+  const _Pose(this.pos, [this.lift = 0, this.scale = 1, this.sx = 1, this.sy = 1]);
 }
 
 class _Motion {
   final List<Offset> pts;
   final double start; // ms
   final double stepMs;
-  final double arc; // lift height
-  final bool shrink;
-  _Motion(this.pts, this.start, this.stepMs, this.arc, {this.shrink = false});
+  final double arc; // hop height in cells
+  final bool flight; // captured token flying back to base
+  _Motion(this.pts, this.start, this.stepMs, this.arc, {this.flight = false});
 
   double get end => start + stepMs * (pts.length - 1);
 
@@ -160,12 +160,29 @@ class _Motion {
     final f = ((now - start) / stepMs).clamp(0.0, pts.length - 1.0);
     final i = f.floor();
     if (i >= pts.length - 1) return _Pose(pts.last);
-    final u = f - i;
-    final e = Curves.easeInOut.transform(u);
-    final pos = Offset.lerp(pts[i], pts[i + 1], e)!;
-    final s = sin(pi * u);
-    final scale = shrink ? 1 - 0.25 * s : 1 + 0.22 * s;
-    return _Pose(pos, s * arc, scale);
+    final raw = f - i;
+    final n = pts.length - 1;
+    final s = sin(pi * raw);
+
+    if (flight) {
+      final e = Curves.easeInOut.transform(raw);
+      return _Pose(Offset.lerp(pts[i], pts[i + 1], e)!, s * arc, 1 - 0.3 * s);
+    }
+
+    // continuous motion: ease only at the very start and the very end
+    var u = raw;
+    if (n == 1) {
+      u = Curves.easeInOutSine.transform(raw);
+    } else if (i == 0) {
+      u = Curves.easeInSine.transform(raw);
+    } else if (i == n - 1) {
+      u = Curves.easeOutSine.transform(raw);
+    }
+    final pos = Offset.lerp(pts[i], pts[i + 1], u)!;
+    final land = pow(1 - s, 10).toDouble(); // 1 at take-off / landing
+    final sy = 1 + 0.16 * s - 0.17 * land;
+    final sx = 1 - (sy - 1) * 0.7;
+    return _Pose(pos, s * arc, 1, sx, sy);
   }
 }
 
@@ -178,14 +195,12 @@ class _Particle {
 }
 
 class _Draw {
-  final int p, t;
+  final int p, t, colorIdx;
   Offset pos;
-  final double lift;
+  final double lift, sx, sy;
   double scale;
-  final bool moving;
-  final Color color;
-  final bool highlight;
-  _Draw(this.p, this.t, this.pos, this.lift, this.scale, this.moving, this.color, this.highlight);
+  final bool moving, highlight;
+  _Draw(this.p, this.t, this.colorIdx, this.pos, this.lift, this.scale, this.sx, this.sy, this.moving, this.highlight);
 }
 
 // ---------------------------------------------------------------- board widget
@@ -204,6 +219,8 @@ class _BoardViewState extends State<BoardView> with SingleTickerProviderStateMix
   final ValueNotifier<double> clock = ValueNotifier(0);
   final Map<int, List<_Motion>> _motions = {};
   final List<_Particle> _particles = [];
+
+  static const double _hopMs = 210;
 
   @override
   void initState() {
@@ -265,12 +282,11 @@ class _BoardViewState extends State<BoardView> with SingleTickerProviderStateMix
         }
         final key = p * 4 + t;
         final start = _queueEnd(key, now);
-        final m = _Motion(pts, start, 190, 0.5);
+        final m = _Motion(pts, start, _hopMs, 0.42);
         _motions.putIfAbsent(key, () => []).add(m);
         moverEnd = max(moverEnd, m.end);
-        // per-hop haptic
         for (var i = 1; i < pts.length; i++) {
-          final delay = (start + 190.0 * i - now).round();
+          final delay = (start + _hopMs * i - now).round();
           Future.delayed(Duration(milliseconds: delay < 0 ? 0 : delay), HapticFeedback.selectionClick);
         }
       }
@@ -282,7 +298,9 @@ class _BoardViewState extends State<BoardView> with SingleTickerProviderStateMix
       final key = p * 4 + t;
       final from = Geo.tokenPos(ci, o, t);
       final start = max(moverEnd, _queueEnd(key, now));
-      _motions.putIfAbsent(key, () => []).add(_Motion([from, Geo.baseSlot(ci, t)], start, 520, 1.4, shrink: true));
+      _motions.putIfAbsent(key, () => []).add(
+            _Motion([from, Geo.baseSlot(ci, t)], start, 560, 1.6, flight: true),
+          );
       _particles.add(_Particle(from, start, kLudoColors[ci], Random().nextDouble() * 6.28));
       Future.delayed(Duration(milliseconds: max(0, (start - now).round())), HapticFeedback.heavyImpact);
     }
@@ -308,9 +326,10 @@ class _BoardViewState extends State<BoardView> with SingleTickerProviderStateMix
     final pt = Offset(local.dx / u, local.dy / u);
     final now = clock.value;
     int? best;
-    var bd = 0.8;
+    var bd = 0.85;
     for (final t in v.validMoves) {
-      final d = (poseOf(v.you, t, now).pos - pt).distance;
+      // pawn body center is a bit above its ground point
+      final d = (poseOf(v.you, t, now).pos + const Offset(0, -0.1) - pt).distance;
       if (d < bd) {
         bd = d;
         best = t;
@@ -385,16 +404,18 @@ class _DynPainter extends CustomPainter {
     final myTurn = v.turn == v.you && v.phase == 'move' && v.status == 'playing';
     final draws = <_Draw>[];
     for (var p = 0; p < v.players.length; p++) {
-      final col = kLudoColors[v.players[p].colorIdx];
+      final ci = v.players[p].colorIdx;
       for (var t = 0; t < 4; t++) {
         final pose = s.poseOf(p, t, now);
         final q = s._motions[p * 4 + t];
         final moving = q != null && q.isNotEmpty && now < q.last.end;
         final hl = myTurn && p == v.you && v.validMoves.contains(t) && !moving;
-        draws.add(_Draw(p, t, pose.pos, pose.lift, pose.scale, moving, col, hl));
+        var lift = pose.lift;
+        if (hl) lift += 0.06 + 0.12 * sin(now / 190 + t).abs();
+        draws.add(_Draw(p, t, ci, pose.pos, lift, pose.scale, pose.sx, pose.sy, moving, hl));
       }
     }
-    // spread tokens that share a cell
+    // pawns sharing a cell stand side by side
     final groups = <String, List<_Draw>>{};
     for (final d in draws) {
       if (d.moving) continue;
@@ -403,9 +424,8 @@ class _DynPainter extends CustomPainter {
     for (final g in groups.values) {
       if (g.length < 2) continue;
       for (var i = 0; i < g.length; i++) {
-        final ang = 2 * pi * i / g.length - pi / 4;
-        g[i].pos = g[i].pos + Offset(cos(ang), sin(ang)) * 0.2;
-        g[i].scale = 0.78;
+        g[i].pos = g[i].pos + Offset((i - (g.length - 1) / 2) * 0.27, 0);
+        g[i].scale = 0.82;
       }
     }
     draws.sort((a, b) {
@@ -413,69 +433,40 @@ class _DynPainter extends CustomPainter {
       return a.pos.dy.compareTo(b.pos.dy);
     });
     for (final d in draws) {
-      _token(c, d, now);
+      _shadow(c, d, now);
+      _pawn(c, d);
     }
   }
 
-  void _token(Canvas c, _Draw d, double now) {
-    final r = 0.36 * d.scale;
-    final ground = d.pos + const Offset(0, 0.2);
+  void _shadow(Canvas c, _Draw d, double now) {
+    final ground = d.pos + const Offset(0, 0.3);
+    final k = (1 - d.lift * 0.22).clamp(0.55, 1.0) * d.scale;
     c.drawOval(
-      Rect.fromCenter(
-        center: ground,
-        width: r * 2 * (1 - (d.lift * 0.25).clamp(0.0, 0.5)),
-        height: r * 0.8,
-      ),
-      Paint()
-        ..color = Colors.black.withValues(alpha: 0.3 / (1 + d.lift))
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.08),
+      Rect.fromCenter(center: ground, width: 0.78 * k, height: 0.26 * k),
+      Paint()..color = Colors.black.withValues(alpha: 0.16),
     );
-    final center = d.pos + Offset(0, -d.lift - 0.1);
-    final rect = Rect.fromCircle(center: center, radius: r);
-
+    c.drawOval(
+      Rect.fromCenter(center: ground, width: 0.56 * k, height: 0.18 * k),
+      Paint()..color = Colors.black.withValues(alpha: 0.22),
+    );
     if (d.highlight) {
-      final pr = r + 0.14 + 0.07 * sin(now / 170);
-      c.drawCircle(
-        center,
-        pr,
+      final pulse = 1 + 0.1 * sin(now / 170);
+      c.drawOval(
+        Rect.fromCenter(center: ground, width: 0.95 * pulse, height: 0.34 * pulse),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.1
-          ..color = Colors.white.withValues(alpha: 0.95)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.05),
+          ..strokeWidth = 0.07
+          ..color = Colors.white.withValues(alpha: 0.95),
       );
     }
-    c.drawCircle(
-      center,
-      r,
-      Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.4, -0.5),
-          radius: 1.0,
-          colors: [shade(d.color, 0.3), d.color, shade(d.color, -0.25)],
-          stops: const [0.0, 0.55, 1.0],
-        ).createShader(rect),
-    );
-    c.drawCircle(
-      center,
-      r,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.07
-        ..color = Colors.white,
-    );
-    c.drawCircle(
-      center,
-      r * 0.48,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.05
-        ..color = Colors.white.withValues(alpha: 0.7),
-    );
-    c.drawOval(
-      Rect.fromCenter(center: center + Offset(-r * 0.3, -r * 0.42), width: r * 0.6, height: r * 0.34),
-      Paint()..color = Colors.white.withValues(alpha: 0.6),
-    );
+  }
+
+  void _pawn(Canvas c, _Draw d) {
+    c.save();
+    c.translate(d.pos.dx, d.pos.dy + 0.3 - d.lift);
+    c.scale(d.scale * d.sx, d.scale * d.sy);
+    c.drawPicture(Pawn.picture(d.colorIdx));
+    c.restore();
   }
 
   void _particles(Canvas c, double now) {
@@ -486,7 +477,7 @@ class _DynPainter extends CustomPainter {
       for (var i = 0; i < 12; i++) {
         final ang = p.seed + i * 2 * pi / 12;
         final dist = Curves.easeOut.transform(f) * 1.7;
-        final pos = p.origin + Offset(cos(ang), sin(ang)) * dist;
+        final pos = p.origin + Offset(cos(ang), sin(ang)) * dist + const Offset(0, -0.3);
         c.drawCircle(
           pos,
           0.14 * (1 - f) + 0.02,

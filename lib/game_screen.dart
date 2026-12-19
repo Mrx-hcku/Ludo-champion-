@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'auth_service.dart';
 import 'board_widget.dart';
+import 'dice3d.dart';
 import 'game_models.dart';
 import 'offline.dart';
 import 'theme.dart';
@@ -28,6 +30,7 @@ class _GameScreenState extends State<GameScreen> {
   int unread = 0;
   ChatMsg? bubble;
   bool _chatOpen = false;
+  bool? _tableOverride; // face-to-face mode for pass-and-play
 
   @override
   void initState() {
@@ -113,11 +116,30 @@ class _GameScreenState extends State<GameScreen> {
     if (v.status != 'playing') return '';
     final name = v.players[v.turn].name;
     if (v.turn == v.you) {
-      if (v.phase == 'roll') return 'Aapki baari! Dice dabao';
+      if (v.phase == 'roll') return widget.c.isOnline ? 'Aapki baari! Dice dabao' : '$name ki baari! Dice dabao';
       if (v.phase == 'move') return v.validMoves.length > 1 ? 'Chamakte token pe tap karo' : '';
       return '';
     }
     return '$name khel raha hai...';
+  }
+
+  // Face-to-face mode: players sitting on the top side see their card upright.
+  bool _table(GameView v) {
+    if (widget.c.isOnline || v.players.isEmpty) return false;
+    final humans = v.players.where((p) => !p.bot).length;
+    return _tableOverride ?? humans >= 2;
+  }
+
+  bool _hintOnTop(GameView v) =>
+      _table(v) && v.status == 'playing' && v.players[v.turn].colorIdx <= 1;
+
+  Widget _hintBox(GameView v, bool top) {
+    final onTop = _hintOnTop(v);
+    final text = Text(top == onTop ? _hint(v) : '', style: const TextStyle(color: Colors.white70, fontSize: 13));
+    return SizedBox(
+      height: 22,
+      child: Center(child: top ? Transform.rotate(angle: pi, child: text) : text),
+    );
   }
 
   Widget _card(GameView v, int colorIdx, bool right) {
@@ -134,15 +156,17 @@ class _GameScreenState extends State<GameScreen> {
         onTap: widget.c.roll,
       );
     }
-    return PlayerCard(
+    final flip = _table(v) && colorIdx <= 1;
+    final card = PlayerCard(
       p: v.players[i],
       active: active,
-      isMe: i == v.you,
-      rightSide: right,
+      isMe: widget.c.isOnline && i == v.you,
+      rightSide: flip ? !right : right,
       view: v,
       tick: tick,
       dice: dice,
     );
+    return flip ? Transform.rotate(angle: pi, child: card) : card;
   }
 
   Widget _content(GameView v) {
@@ -168,6 +192,12 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                 ),
               const Spacer(),
+              if (!c.isOnline && v.players.where((p) => !p.bot).length >= 2)
+                IconButton(
+                  tooltip: 'Aamne-saamne mode',
+                  onPressed: () => setState(() => _tableOverride = !_table(v)),
+                  icon: Icon(_table(v) ? Icons.screen_rotation_alt_rounded : Icons.stay_current_portrait_rounded),
+                ),
               if (c.isOnline)
                 Badge(
                   isLabelVisible: unread > 0,
@@ -192,6 +222,7 @@ class _GameScreenState extends State<GameScreen> {
             children: [_card(v, 0, false), _card(v, 1, true)],
           ),
         ),
+        if (_table(v)) _hintBox(v, true),
         Expanded(
           child: Center(
             child: AspectRatio(
@@ -203,10 +234,7 @@ class _GameScreenState extends State<GameScreen> {
             ),
           ),
         ),
-        SizedBox(
-          height: 22,
-          child: Text(_hint(v), style: const TextStyle(color: Colors.white70, fontSize: 13)),
-        ),
+        _hintBox(v, false),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
           child: Row(
@@ -220,7 +248,7 @@ class _GameScreenState extends State<GameScreen> {
 
   Widget _winOverlay(GameView v) {
     final w = v.winner!;
-    final me = w == v.you;
+    final me = widget.c.isOnline && w == v.you;
     final name = v.players[w].name;
     return Positioned.fill(
       child: Container(
@@ -438,19 +466,15 @@ class _ChatSheetState extends State<_ChatSheet> {
 // ------------------------------------------------------------------ offline wrapper
 
 class OfflineGameScreen extends StatefulWidget {
-  final int players;
-  const OfflineGameScreen({super.key, required this.players});
+  final List<OfflineSeat> seats;
+  const OfflineGameScreen({super.key, required this.seats});
 
   @override
   State<OfflineGameScreen> createState() => _OfflineGameScreenState();
 }
 
 class _OfflineGameScreenState extends State<OfflineGameScreen> {
-  late final Offline off = Offline(
-    widget.players,
-    myName: AuthService.user?.name ?? 'You',
-    myAvatar: AuthService.user?.avatar,
-  );
+  late final Offline off = Offline(widget.seats);
 
   @override
   void dispose() {

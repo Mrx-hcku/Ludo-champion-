@@ -9,6 +9,7 @@ import 'theme.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  AuthService.wake(); // wake the server while the app opens
   runApp(const LudoApp());
 }
 
@@ -26,7 +27,7 @@ class LudoApp extends StatelessWidget {
   }
 }
 
-/// Decides: logged in -> Home, else Login.
+/// Opens instantly: saved login -> Home, otherwise Login. No waiting on the server.
 class Gate extends StatefulWidget {
   const Gate({super.key});
 
@@ -35,59 +36,22 @@ class Gate extends StatefulWidget {
 }
 
 class _GateState extends State<Gate> {
-  late Future<Restore> _f = AuthService.restore();
+  late final Future<bool> _f = AuthService.restoreLocal();
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Restore>(
+    return FutureBuilder<bool>(
       future: _f,
       builder: (context, snap) {
         if (snap.connectionState != ConnectionState.done) {
           return const Scaffold(
             body: DecoratedBox(
               decoration: kBgDecoration,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    LudoLogo(size: 64),
-                    SizedBox(height: 28),
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text('Server se connect ho raha hai...', style: TextStyle(color: Colors.white70)),
-                    SizedBox(height: 4),
-                    Text('Pehli baar 30-60 sec lag sakte hain', style: TextStyle(color: Colors.white38, fontSize: 12)),
-                  ],
-                ),
-              ),
+              child: Center(child: LudoLogo(size: 64)),
             ),
           );
         }
-        switch (snap.data) {
-          case Restore.ok:
-            return const HomeScreen();
-          case Restore.retry:
-            return Scaffold(
-              body: DecoratedBox(
-                decoration: kBgDecoration,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('Server se connect nahi ho paya'),
-                      const SizedBox(height: 12),
-                      FilledButton(
-                        onPressed: () => setState(() => _f = AuthService.restore()),
-                        child: const Text('Dobara try karo'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          default:
-            return const LoginScreen();
-        }
+        return snap.data == true ? const HomeScreen() : const LoginScreen();
       },
     );
   }

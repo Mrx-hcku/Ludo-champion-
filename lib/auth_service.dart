@@ -11,12 +11,27 @@ const _t = Duration(seconds: 70); // free server may need time to wake up
 
 enum Restore { ok, needLogin, retry }
 
+/// Human friendly text for network / login errors.
+String friendlyError(Object e) {
+  final t = e.toString();
+  if (t.contains('SocketException') ||
+      t.contains('ClientException') ||
+      t.contains('TimeoutException') ||
+      t.contains('Failed host lookup') ||
+      t.contains('network_error')) {
+    return 'Internet nahi chal raha, baad mein try karo';
+  }
+  return t.replaceFirst('Exception: ', '');
+}
+
 class AppUser {
   final String id;
   final String name;
   final String? avatar; // absolute url (cloudinary thumbnail or google photo)
 
   AppUser({required this.id, required this.name, this.avatar});
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'avatar': avatar};
 
   factory AppUser.fromJson(Map<String, dynamic> j) =>
       AppUser(id: j['id'] as String, name: j['name'] as String, avatar: j['avatar'] as String?);
@@ -34,14 +49,41 @@ class AuthService {
         'Content-Type': 'application/json',
       };
 
-  static Future<Restore> restore() async {
+  static AppUser _set(AppUser u) {
+    user = u;
+    SharedPreferences.getInstance().then((p) => p.setString('user', jsonEncode(u.toJson())));
+    return u;
+  }
+
+  /// Wake the (free-tier) server in the background. Fire and forget.
+  static void wake() {
+    http.get(Uri.parse(kServerUrl)).timeout(_t).then((_) {}, onError: (_) {});
+  }
+
+  /// Instant: uses saved login + saved profile, no network needed.
+  /// true = logged in (show Home), false = show Login.
+  static Future<bool> restoreLocal() async {
     final prefs = await SharedPreferences.getInstance();
     token = prefs.getString('token');
+    if (token == null) return false;
+    final cached = prefs.getString('user');
+    if (cached != null) {
+      try {
+        user = AppUser.fromJson(jsonDecode(cached) as Map<String, dynamic>);
+        return true;
+      } catch (_) {}
+    }
+    // old install without saved profile: need the network once
+    return (await refresh()) == Restore.ok;
+  }
+
+  /// Background check of the session + fresh profile.
+  static Future<Restore> refresh() async {
     if (token == null) return Restore.needLogin;
     try {
       final r = await http.get(Uri.parse('$kServerUrl/me'), headers: _headers).timeout(_t);
       if (r.statusCode == 200) {
-        user = AppUser.fromJson(jsonDecode(r.body)['user'] as Map<String, dynamic>);
+        _set(AppUser.fromJson(jsonDecode(r.body)['user'] as Map<String, dynamic>));
         return Restore.ok;
       }
       if (r.statusCode == 401) {
@@ -73,6 +115,7 @@ class AuthService {
     user = AppUser.fromJson(data['user'] as Map<String, dynamic>);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('token', token!);
+    await prefs.setString('user', jsonEncode(user!.toJson()));
     return user;
   }
 
@@ -88,6 +131,7 @@ class AuthService {
     user = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('token');
+    await prefs.remove('user');
   }
 
   static Future<AppUser> updateName(String name) async {
@@ -98,7 +142,7 @@ class AuthService {
     if (r.statusCode != 200) {
       throw Exception(body['error'] == 'NAME_TOO_SHORT' ? 'Naam kam se kam 2 akshar ka rakho' : 'Naam save nahi hua');
     }
-    return user = AppUser.fromJson(body['user'] as Map<String, dynamic>);
+    return _set(AppUser.fromJson(body['user'] as Map<String, dynamic>));
   }
 
   /// null = user cancelled
@@ -131,7 +175,7 @@ class AuthService {
         .put(Uri.parse('$kServerUrl/me'), headers: _headers, body: jsonEncode({'avatar': secureUrl}))
         .timeout(_t);
     if (r.statusCode != 200) throw Exception('Photo save nahi hui (${r.statusCode})');
-    return user = AppUser.fromJson((jsonDecode(r.body) as Map<String, dynamic>)['user'] as Map<String, dynamic>);
+    return _set(AppUser.fromJson((jsonDecode(r.body) as Map<String, dynamic>)['user'] as Map<String, dynamic>));
   }
 
   static Future<AppUser> removeAvatar() async {
@@ -139,6 +183,6 @@ class AuthService {
         .put(Uri.parse('$kServerUrl/me'), headers: _headers, body: jsonEncode({'avatar': null}))
         .timeout(_t);
     if (r.statusCode != 200) throw Exception('Photo hata nahi payi');
-    return user = AppUser.fromJson((jsonDecode(r.body) as Map<String, dynamic>)['user'] as Map<String, dynamic>);
+    return _set(AppUser.fromJson((jsonDecode(r.body) as Map<String, dynamic>)['user'] as Map<String, dynamic>));
   }
 }

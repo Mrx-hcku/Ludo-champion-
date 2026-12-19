@@ -4,6 +4,7 @@ import 'auth_service.dart';
 import 'game_screen.dart';
 import 'login_screen.dart';
 import 'net.dart';
+import 'offline_setup.dart';
 import 'profile_sheet.dart';
 import 'room_screen.dart';
 import 'theme.dart';
@@ -19,9 +20,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   bool _busy = false;
   bool _roomOpen = false;
-  String? _status;
+  bool _loggingOut = false;
   int _onlineSize = 4;
-  int _offlineSize = 2;
   final _code = TextEditingController();
 
   @override
@@ -38,15 +38,26 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  // Silent background work: refresh profile + keep trying to connect.
   Future<void> _boot() async {
-    setState(() => _status = 'Server se connect ho raha hai... (pehli baar 30-60 sec lag sakte hain)');
-    final ok = await Net.i.ensureConnected();
-    if (!mounted) return;
-    if (Net.i.authFailed) {
-      await _logout();
-      return;
+    AuthService.refresh().then((r) async {
+      if (!mounted) return;
+      if (r == Restore.needLogin) {
+        await _logout();
+      } else if (r == Restore.ok) {
+        setState(() {});
+      }
+    });
+    while (mounted) {
+      final ok = await Net.i.ensureConnected();
+      if (!mounted) return;
+      if (Net.i.authFailed) {
+        await _logout();
+        return;
+      }
+      if (ok) return;
+      await Future.delayed(const Duration(seconds: 3));
     }
-    setState(() => _status = ok ? null : 'Server se connect nahi hua');
   }
 
   // auto-open the room if a game is already running (reconnect) or a room was joined
@@ -72,6 +83,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
     Net.i.reset();
     await AuthService.signOut();
     if (!mounted) return;
@@ -175,26 +188,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 18),
                     const Center(child: LudoLogo(size: 52)),
-                    if (_status != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 14),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (_status!.contains('ho raha'))
-                              const Padding(
-                                padding: EdgeInsets.only(right: 8),
-                                child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                              ),
-                            Flexible(
-                              child: Text(_status!,
-                                  textAlign: TextAlign.center, style: const TextStyle(color: Colors.white60, fontSize: 12)),
-                            ),
-                            if (!_status!.contains('ho raha'))
-                              TextButton(onPressed: _boot, child: const Text('Retry')),
-                          ],
-                        ),
-                      ),
                     _card(
                       title: 'ONLINE',
                       icon: Icons.public_rounded,
@@ -252,14 +245,15 @@ class _HomeScreenState extends State<HomeScreen> {
                       title: 'OFFLINE',
                       icon: Icons.smart_toy_rounded,
                       children: [
-                        _sizePicker(_offlineSize, (v) => setState(() => _offlineSize = v)),
-                        const SizedBox(height: 14),
+                        const Text('Computer ya dosto ke saath, bina internet ke',
+                            style: TextStyle(color: Colors.white60, fontSize: 12)),
+                        const SizedBox(height: 12),
                         FilledButton.icon(
                           onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => OfflineGameScreen(players: _offlineSize)),
+                            MaterialPageRoute(builder: (_) => const OfflineSetupScreen()),
                           ),
                           icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Computer ke saath khelo')),
+                          label: const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Offline khelo')),
                         ),
                       ],
                     ),

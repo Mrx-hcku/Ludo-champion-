@@ -24,7 +24,7 @@ String errText(String? code) {
     case 'NOT_ENOUGH_PLAYERS':
       return 'Kam se kam 2 players chahiye';
     case 'TIMEOUT':
-      return 'Server ne jawab nahi diya, dobara try karo';
+      return 'Dobara try karo';
     default:
       return 'Kuch gadbad hui (${code ?? 'unknown'})';
   }
@@ -86,7 +86,7 @@ class Net extends GameController {
         _s = null;
       }
       _connected = false;
-      if (_ready != null && !_ready!.isCompleted && authFailed) _ready!.complete(false);
+      if (_ready != null && !_ready!.isCompleted) _ready!.complete(false);
       notifyListeners();
     });
     s.on('welcome', (_) {
@@ -239,8 +239,12 @@ class Net extends GameController {
 
   /// returns error text or null on success
   Future<String?> _enter(String ev, Map<String, dynamic> d) async {
-    final ok = await ensureConnected();
-    if (!ok) return authFailed ? 'Login expire ho gaya, dobara login karo' : 'Server se connect nahi ho paya';
+    var ok = await ensureConnected();
+    for (var i = 0; i < 3 && !ok && !authFailed; i++) {
+      await Future.delayed(const Duration(seconds: 2));
+      ok = await ensureConnected();
+    }
+    if (!ok) return authFailed ? 'Login expire ho gaya, dobara login karo' : 'Internet check karo aur dobara try karo';
     final r = await _call(ev, d);
     if (r['ok'] == true) return null;
     return errText(r['error'] as String?);
